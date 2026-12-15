@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSV Analyst Bot</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+  #info { color: #555; font-size: .9rem; margin-top: .5rem; }
+  #chat { display: flex; flex-direction: column; gap: .75rem; margin: 1rem 0; }
+  .msg { padding: .6rem .8rem; border-radius: 8px; max-width: 90%; white-space: pre-wrap; }
+  .user { background: #e8f0fe; align-self: flex-end; }
+  .bot { background: #f3f3f3; align-self: flex-start; }
+  .err { background: #fdecea; }
+  details { margin-top: .4rem; font-size: .85rem; color: #555; }
+  table { border-collapse: collapse; margin-top: .4rem; font-size: .85rem; }
+  td, th { border: 1px solid #ddd; padding: 2px 8px; text-align: left; }
+  #askrow { display: flex; gap: .5rem; }
+  #q { flex: 1; padding: .5rem; }
+  button { padding: .5rem 1rem; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+</style>
+</head>
+<body>
+<h1>CSV Analyst Bot</h1>
+
+<div class="card">
+  <input type="file" id="file" accept=".csv">
+  <button id="uploadBtn">Upload</button>
+  <div id="info">Choose a CSV file and click Upload.</div>
+</div>
+
+<div id="chat"></div>
+
+<div id="askrow">
+  <input id="q" placeholder="Ask a question about your data..." disabled>
+  <button id="askBtn" disabled>Ask</button>
+</div>
+
+<script>
+let fileId = null;
+const $ = id => document.getElementById(id);
+
+function addMsg(text, cls) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls;
+  d.textContent = text;
+  $("chat").appendChild(d);
+  d.scrollIntoView({ behavior: "smooth", block: "end" });
+  return d;
+}
+
+function addTable(parent, columns, rows) {
+  const det = document.createElement("details");
+  const sum = document.createElement("summary");
+  sum.textContent = `Result table (${rows.length} rows)`;
+  det.appendChild(sum);
+  const t = document.createElement("table");
+  const head = t.insertRow();
+  columns.forEach(c => { const th = document.createElement("th"); th.textContent = c; head.appendChild(th); });
+  rows.forEach(r => {
+    const tr = t.insertRow();
+    r.forEach(v => { tr.insertCell().textContent = v === null ? "" : v; });
+  });
+  det.appendChild(t);
+  parent.appendChild(det);
+}
+
+function addSql(parent, sql) {
+  const det = document.createElement("details");
+  const sum = document.createElement("summary");
+  sum.textContent = "SQL used";
+  det.appendChild(sum);
+  const pre = document.createElement("pre");
+  pre.textContent = sql;
+  det.appendChild(pre);
+  parent.appendChild(det);
+}
+
+$("uploadBtn").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) { $("info").textContent = "Pick a CSV file first."; return; }
+  $("uploadBtn").disabled = true;
+  $("info").textContent = `Uploading ${f.name} (${(f.size / 1048576).toFixed(1)} MB) and preparing it...`;
+  const fd = new FormData();
+  fd.append("file", f);
+  try {
+    const r = await fetch("/upload", { method: "POST", body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "Upload failed");
+    fileId = data.file_id;
+    const cols = data.columns.map(c => `${c.name} (${c.type})`).join(", ");
+    $("info").textContent = `Ready: ${data.row_count.toLocaleString()} rows. Columns: ${cols}`;
+    $("q").disabled = false;
+    $("askBtn").disabled = false;
+    $("q").focus();
+  } catch (e) {
+    $("info").textContent = "Error: " + e.message;
+  } finally {
+    $("uploadBtn").disabled = false;
+  }
+};
+
+async function ask() {
+  const q = $("q").value.trim();
+  if (!q || !fileId) return;
+  $("q").value = "";
+  addMsg(q, "user");
+  $("askBtn").disabled = true;
+  const thinking = addMsg("Thinking...", "bot");
+  try {
+    const r = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_id: fileId, question: q }),
+    });
+    const data = await r.json();
+    thinking.textContent = data.answer;
+    if (!data.ok) thinking.classList.add("err");
+    if (data.sql) addSql(thinking, data.sql);
+    if (data.ok && data.rows && data.rows.length) addTable(thinking, data.columns, data.rows);
+    if (data.truncated) thinking.appendChild(document.createTextNode("\n(Results were truncated.)"));
+  } catch (e) {
+    thinking.textContent = "Request failed: " + e.message;
+    thinking.classList.add("err");
+  } finally {
+    $("askBtn").disabled = false;
+    $("q").focus();
+  }
+}
+
+$("askBtn").onclick = ask;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
+</script>
+</body>
+</html>
